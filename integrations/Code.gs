@@ -1,14 +1,38 @@
 // Install once under the Google account that will deliver reports.
-// Script Properties: TIMESTAMP_TOKEN = token from Timestamp > Settings.
+// Only the platform operator installs this script. Clients do not need Google authorization.
 const TIMESTAMP_API = 'https://timestamp-api-vbb4.onrender.com';
+function initializeTimestampSecret() {
+  const props=PropertiesService.getScriptProperties();
+  let secret=props.getProperty('TIMESTAMP_WORKER_TOKEN');
+  if(!secret){secret=(Utilities.getUuid()+Utilities.getUuid()).replace(/-/g,'').toLowerCase();props.setProperty('TIMESTAMP_WORKER_TOKEN',secret);}
+  const digest=Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,secret,Utilities.Charset.UTF_8).map(b=>('0'+((b+256)%256).toString(16)).slice(-2)).join('');
+  console.log('TIMESTAMP_WORKER_HASH = '+digest);
+}
+function listTimestampClients() {
+  const clients=timestampRequest('clients').clients;
+  for(const c of clients)console.log(JSON.stringify(c));
+  console.log('Review account, email and folder. Set TIMESTAMP_APPROVE_ID and TIMESTAMP_APPROVE_KEY in Script Properties for the client you approve.');
+}
+function approveTimestampClient() {
+  const props=PropertiesService.getScriptProperties(),id=props.getProperty('TIMESTAMP_APPROVE_ID'),key=props.getProperty('TIMESTAMP_APPROVE_KEY');
+  if(!id||!key)throw Error('Set TIMESTAMP_APPROVE_ID and TIMESTAMP_APPROVE_KEY from listTimestampClients first.');
+  const result=timestampRequest('approve',{id,key});
+  if(result.ok){props.deleteProperty('TIMESTAMP_APPROVE_ID');props.deleteProperty('TIMESTAMP_APPROVE_KEY');console.log('Client approved.');}
+}
+function revokeTimestampClient() {
+  const props=PropertiesService.getScriptProperties(),id=props.getProperty('TIMESTAMP_APPROVE_ID');
+  if(!id)throw Error('Set TIMESTAMP_APPROVE_ID to the account to revoke.');
+  timestampRequest('revoke',{id});props.deleteProperty('TIMESTAMP_APPROVE_ID');props.deleteProperty('TIMESTAMP_APPROVE_KEY');
+}
 function installTimestamp() {
-  if (!PropertiesService.getScriptProperties().getProperty('TIMESTAMP_TOKEN')) throw Error('Set TIMESTAMP_TOKEN in Project Settings > Script properties first.');
+  if (!PropertiesService.getScriptProperties().getProperty('TIMESTAMP_WORKER_TOKEN')) throw Error('Run initializeTimestampSecret first.');
+  timestampRequest('clients');
   ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='pollTimestamp').forEach(t=>ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('pollTimestamp').timeBased().everyMinutes(5).create();
   pollTimestamp();
 }
 function timestampRequest(path, body) {
-  const token=PropertiesService.getScriptProperties().getProperty('TIMESTAMP_TOKEN');
+  const token=PropertiesService.getScriptProperties().getProperty('TIMESTAMP_WORKER_TOKEN');
   const r=UrlFetchApp.fetch(TIMESTAMP_API+'/integration/'+path,{method:'post',contentType:'application/json',headers:{Authorization:'Bearer '+token},payload:JSON.stringify(body||{}),muteHttpExceptions:true,followRedirects:false});
   if(r.getResponseCode()!==200)throw Error('Timestamp HTTP '+r.getResponseCode());
   return JSON.parse(r.getContentText());
@@ -20,7 +44,7 @@ function pollTimestamp() {
   const lock=LockService.getScriptLock();if(!lock.tryLock(1000))return;
   try {
     for(let i=0;i<3;i++){
-      const j=timestampRequest('claim').job;if(!j)break;
+      const j=timestampRequest('claim',{canEmail:MailApp.getRemainingDailyQuota()>0}).job;if(!j)break;
       const title='Timestamp '+j.period+' '+j.from+' to '+j.to+' [TS-'+j.id.slice(0,16)+']';
       let link='',success=false,error='';
       try {
@@ -39,7 +63,7 @@ function pollTimestamp() {
         }
         success=true;
       }catch(e){error=String(e.message||e).slice(0,300);}
-      timestampRequest('result',{id:j.id,ok:success,error,link});
+      timestampRequest('result',{id:j.id,claimId:j.claimId,ok:success,error,link});
     }
     cleanupTimestampSent();
   }finally{lock.releaseLock();}
@@ -51,7 +75,7 @@ function cleanupTimestampSent(){
     const threads=GmailApp.search('in:sent subject:"'+m.title.replace(/"/g,'')+'"',0,10);
     let found=false;
     threads.forEach(t=>t.getMessages().forEach(message=>{
-      if(message.getSubject()===m.title && message.getTo().toLowerCase()===m.recipient.toLowerCase() && message.getDate().getTime()<=Date.now()-72*3600000){message.moveToTrash();found=true;}
+      if(message.getFrom().toLowerCase().includes('suhaebn.shaik@gmail.com') && message.getSubject()===m.title && message.getTo().toLowerCase()===m.recipient.toLowerCase() && message.getDate().getTime()<=Date.now()-72*3600000){message.moveToTrash();found=true;}
     }));
     if(found||Date.now()-m.at>30*86400000)props.deleteProperty(k);
   });
