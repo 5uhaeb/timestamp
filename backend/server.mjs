@@ -1,4 +1,4 @@
-import {notifierReady,sendReport,sharedCsv} from './notifier.mjs';
+import {initReporting} from './reporting.mjs';
 import express from 'express';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
@@ -7,8 +7,10 @@ import {randomBytes,scryptSync,timingSafeEqual,createHash} from 'node:crypto';
 const app=express();app.disable('x-powered-by');app.set('trust proxy',1);app.use(helmet());app.use(express.json({limit:'32kb'}));
 const uri=process.env.MONGODB_URI;
 let db;
-if(uri){const client=new MongoClient(uri,{serverSelectionTimeoutMS:5000});await client.connect();db=client.db('timestamp');await db.collection('users').createIndex({email:1},{unique:true});await db.collection('sessions').createIndex({expires:1},{expireAfterSeconds:0});}
+if(uri){const client=new MongoClient(uri,{serverSelectionTimeoutMS:5000});await client.connect();db=client.db('timestamp');await db.collection('users').createIndex({email:1},{unique:true});await db.collection('sessions').createIndex({expires:1},{expireAfterSeconds:0});await db.collection('users').createIndex({reportToken:1},{sparse:true,unique:true});await db.collection('reportJobs').createIndex({owner:1,status:1,created:1});}
 app.get('/health',(_,res)=>res.json({status:'ok',database:db?'connected':'unconfigured'}));
+app.use('/integration',rateLimit({windowMs:60000,limit:60}));
+initReporting(app,db,'worker');
 app.use('/api',(req,res,next)=>{if(!db)return res.status(503).json({error:'Database not configured'});next()});
 app.use('/api/auth',rateLimit({windowMs:900000,limit:20}));
 const digest=t=>createHash('sha256').update(t).digest('hex');
@@ -29,13 +31,11 @@ app.post('/api/entries',async(req,res)=>{const e=await entry(req,res);if(!e)retu
 app.put('/api/entries/:id',async(req,res)=>{const id=oid(req.params.id),e=await entry(req,res);if(!id||!e)return fail(res);const r=await db.collection('entries').updateOne({_id:id,owner:req.uid},{$set:e});res.status(r.matchedCount?200:404).json({ok:!!r.matchedCount})});
 app.delete('/api/entries/:id',async(req,res)=>{const id=oid(req.params.id);if(!id)return fail(res);const r=await db.collection('entries').deleteOne({_id:id,owner:req.uid});res.status(r.deletedCount?200:404).json({ok:!!r.deletedCount})});
 app.post('/api/projects/:id/tasks',async(req,res)=>{const id=oid(req.params.id),name=req.body.name;if(!id||typeof name!=='string'||!name.trim()||name.length>120)return fail(res);const r=await db.collection('projects').updateOne({_id:id,owner:req.uid},{$addToSet:{tasks:name.trim()}});res.status(r.matchedCount?200:404).json({ok:!!r.matchedCount})});
-app.get('/api/settings',async(req,res)=>{const u=await db.collection('users').findOne({_id:req.uid});res.json(u.reporting||{})});
-app.put('/api/settings',async(req,res)=>{const {folder='',email='',weekly=false,monthly=false}=req.body;if(typeof folder!=='string'||(folder&&!/^https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/[\w-]+(?:\?[^\s]*)?$/.test(folder))||(email&&!emailValid(email))||typeof weekly!=='boolean'||typeof monthly!=='boolean')return fail(res);await db.collection('users').updateOne({_id:req.uid},{$set:{reporting:{folder,email,weekly,monthly}}});res.json({ok:true})});
+initReporting(app,db,'user');
 app.get('/api/managers',async(req,res)=>res.json(await db.collection('shares').find({owner:req.uid},{projection:{email:1}}).toArray()));
 app.post('/api/managers',async(req,res)=>{const email=req.body.email;if(!emailValid(email))return fail(res);const manager=await db.collection('users').findOne({email:email.toLowerCase()});if(!manager||manager._id.equals(req.uid))return fail(res,'Manager must have a separate account');await db.collection('shares').updateOne({owner:req.uid,manager:manager._id},{$set:{email:manager.email}}, {upsert:true});res.json({ok:true})});
 app.delete('/api/managers/:id',async(req,res)=>{const id=oid(req.params.id);if(!id)return fail(res);await db.collection('shares').deleteOne({_id:id,owner:req.uid});res.json({ok:true})});
 app.get('/api/team',async(req,res)=>{const shares=await db.collection('shares').find({manager:req.uid}).toArray();const result=[];for(const share of shares){const user=await db.collection('users').findOne({_id:share.owner},{projection:{name:1}});const entries=await db.collection('entries').find({owner:share.owner},{projection:{_id:0,date:1,client:1,projectName:1,task:1,minutes:1}}).sort({date:-1}).toArray();result.push({name:user?.name||'Employee',entries})}res.json(result)});
-app.get('/api/notifier/status',async(req,res)=>res.json({configured:notifierReady()}));
-app.post('/api/reports/email',rateLimit({windowMs:3600000,limit:5,keyGenerator:req=>String(req.uid)}),async(req,res)=>{if(!notifierReady())return fail(res,'Email provider not configured',503);const u=await db.collection('users').findOne({_id:req.uid});const recipient=u.reporting?.email;if(!emailValid(recipient))return fail(res,'Save a reporting email first');const {from,to}=req.body;if(!validDate(from)||!validDate(to)||from>to)return fail(res,'Choose a valid date range');const rows=await db.collection('entries').find({owner:req.uid,date:{$gte:from,$lte:to}},{projection:{date:1,client:1,projectName:1,task:1,minutes:1}}).sort({date:1}).limit(10001).toArray();if(rows.length>10000)return fail(res,'Report too large');const messageId=await sendReport({recipient,subject:'Timestamp timesheet '+from+' to '+to,csv:sharedCsv(rows)});res.json({accepted:true,messageId})});
 app.use((err,req,res,next)=>{console.error(err.name);res.status(500).json({error:'Internal error'})});
 app.listen(process.env.PORT||3000,'0.0.0.0');
+

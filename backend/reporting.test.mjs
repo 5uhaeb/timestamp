@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { normalizeSettings,dueReports } from './reporting.mjs';
+const now=new Date('2026-12-19T05:00:00Z');
+const base={email:'recipient@example.com',folder:'https://drive.google.com/drive/folders/test-id',weekly:true,monthly:true,drive:true,timezone:'Asia/Kolkata',emailDays:7,driveDays:2,emailTime:'09:00',driveTime:'10:00'};
+test('valid settings and stable anchors',()=>{const s=normalizeSettings(base,{},now);assert.equal(s.emailAnchor,'2026-12-19');assert.equal(normalizeSettings(base,s,new Date('2026-12-20')).emailAnchor,s.emailAnchor)});
+test('reject malicious destinations, bad intervals and invalid zone',()=>{for(const x of [{email:'x@a.com,y@b.com'},{folder:'https://evil.example/folders/abc'},{emailDays:0},{timezone:'invalid-zone'},{emailTime:'24:00'}])assert.equal(normalizeSettings({...base,...x},{},now),null)});
+test('weekly range is Sunday to Saturday',()=>{const s=normalizeSettings(base,{},now);const j=dueReports(s,new Date('2026-12-27T06:00:00Z')).find(j=>j.period==='interval'&&j.kind==='email');assert.equal(j.from,'2026-12-20');assert.equal(j.to,'2026-12-26')});
+test('monthly range crosses year correctly',()=>{const s=normalizeSettings(base,{},now);const j=dueReports(s,new Date('2027-01-01T04:00:00Z')).find(j=>j.period==='monthly'); assert.equal(j.from,'2026-12-01');assert.equal(j.to,'2026-12-31')});
+test('schedule respects separate time and frequency',()=>{const s=normalizeSettings(base,{},now);assert.equal(dueReports(s,new Date('2026-12-21T04:00:00Z')).some(j=>j.kind==='drive'),false);assert.equal(dueReports(s,new Date('2026-12-21T05:00:00Z')).some(j=>j.kind==='drive'),true)});
