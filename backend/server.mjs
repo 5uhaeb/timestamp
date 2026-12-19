@@ -1,0 +1,31 @@
+import express from 'express';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+import {MongoClient,ObjectId} from 'mongodb';
+import {randomBytes,scryptSync,timingSafeEqual,createHash} from 'node:crypto';
+const app=express();app.disable('x-powered-by');app.set('trust proxy',1);app.use(helmet());app.use(express.json({limit:'32kb'}));
+const uri=process.env.MONGODB_URI;
+let db;
+if(uri){const client=new MongoClient(uri,{serverSelectionTimeoutMS:5000});await client.connect();db=client.db('timestamp');await db.collection('users').createIndex({email:1},{unique:true});await db.collection('sessions').createIndex({expires:1},{expireAfterSeconds:0});}
+app.get('/health',(_,res)=>res.json({status:'ok',database:db?'connected':'unconfigured'}));
+app.use('/api',(req,res,next)=>{if(!db)return res.status(503).json({error:'Database not configured'});next()});
+app.use('/api/auth',rateLimit({windowMs:900000,limit:20}));
+const digest=t=>createHash('sha256').update(t).digest('hex');
+const emailValid=e=>typeof e==='string'&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)&&e.length<255;
+const safeUser=u=>({id:String(u._id),email:u.email,name:u.name});
+const fail=(res,msg='Invalid input',status=400)=>res.status(status).json({error:msg});
+app.post('/api/auth/register',async(req,res)=>{let {email,password,name}=req.body; if(!emailValid(email)||typeof password!=='string'||password.length<12||password.length>128||typeof name!=='string'||!name.trim()||name.length>100)return fail(res);email=email.toLowerCase();const salt=randomBytes(16).toString('hex');try{await db.collection('users').insertOne({email,name:name.trim(),salt,hash:scryptSync(password,salt,64).toString('hex'),created:new Date()});res.status(201).json({ok:true})}catch(e){if(e.code===11000)return fail(res,'Account unavailable',409);throw e}});
+app.post('/api/auth/login',async(req,res)=>{let {email,password}=req.body;if(!emailValid(email)||typeof password!=='string'||password.length>128)return fail(res,'Invalid credentials',401);const u=await db.collection('users').findOne({email:email.toLowerCase()});const candidate=scryptSync(password,u?.salt||'invalid',64);if(!u||!timingSafeEqual(candidate,Buffer.from(u.hash,'hex')))return fail(res,'Invalid credentials',401);const token=randomBytes(32).toString('hex');await db.collection('sessions').insertOne({_id:digest(token),user:u._id,expires:new Date(Date.now()+86400000)});res.json({token,user:safeUser(u)})});
+app.use('/api',async(req,res,next)=>{const token=req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];if(!token)return fail(res,'Sign in required',401);const s=await db.collection('sessions').findOne({_id:digest(token),expires:{$gt:new Date()}});if(!s)return fail(res,'Session expired',401);req.uid=s.user;req.session=s._id;next()});
+app.post('/api/logout',async(req,res)=>{await db.collection('sessions').deleteOne({_id:req.session});res.json({ok:true})});
+app.get('/api/projects',async(req,res)=>res.json(await db.collection('projects').find({owner:req.uid}).toArray()));
+app.post('/api/projects',async(req,res)=>{const {client,name,rate}=req.body;if(typeof client!=='string'||!client.trim()||client.length>120||typeof name!=='string'||!name.trim()||name.length>120||typeof rate!=='number'||!Number.isFinite(rate)||rate<0||rate>100000)return fail(res);const p={owner:req.uid,client:client.trim(),name:name.trim(),rateCents:Math.round(rate*100)};const r=await db.collection('projects').insertOne(p);res.status(201).json({_id:r.insertedId,...p})});
+const validDate=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&!isNaN(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
+const oid=s=>typeof s==='string'&&/^[a-f0-9]{24}$/i.test(s)?new ObjectId(s):null;
+async function entry(req,res){const {project,date,minutes,notes=''}=req.body;const id=oid(project);if(!id||!validDate(date)||!Number.isInteger(minutes)||minutes<1||minutes>1440||typeof notes!=='string'||notes.length>2000)return null;const p=await db.collection('projects').findOne({_id:id,owner:req.uid});if(!p)return null;return {owner:req.uid,project:id,date,minutes,notes,client:p.client,projectName:p.name,rateCents:p.rateCents}}
+app.get('/api/entries',async(req,res)=>res.json(await db.collection('entries').find({owner:req.uid}).sort({date:-1}).limit(10000).toArray()));
+app.post('/api/entries',async(req,res)=>{const e=await entry(req,res);if(!e)return fail(res);const r=await db.collection('entries').insertOne(e);res.status(201).json({_id:r.insertedId,...e})});
+app.put('/api/entries/:id',async(req,res)=>{const id=oid(req.params.id),e=await entry(req,res);if(!id||!e)return fail(res);const r=await db.collection('entries').updateOne({_id:id,owner:req.uid},{$set:e});res.status(r.matchedCount?200:404).json({ok:!!r.matchedCount})});
+app.delete('/api/entries/:id',async(req,res)=>{const id=oid(req.params.id);if(!id)return fail(res);const r=await db.collection('entries').deleteOne({_id:id,owner:req.uid});res.status(r.deletedCount?200:404).json({ok:!!r.deletedCount})});
+app.use((err,req,res,next)=>{console.error(err.name);res.status(500).json({error:'Internal error'})});
+app.listen(process.env.PORT||3000,'0.0.0.0');
