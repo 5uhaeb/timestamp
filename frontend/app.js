@@ -1,4 +1,4 @@
-let token = '', projects = [], entries = [], editing = null, weekOffset = 0;
+let projects = [], entries = [], editing = null, weekOffset = 0;
 const $ = id => document.getElementById(id);
 const formData = form => Object.fromEntries(new FormData(form));
 const localDate = d => [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
@@ -12,9 +12,9 @@ const earned = e => e.minutes * e.rateCents / 6000;
 const node = (tag,content,cls) => { const n=document.createElement(tag); if(content!==undefined)n.textContent=content;if(cls)n.className=cls;return n; };
 function message(text='', good=false){const el=$('dashboard').hidden?$('auth-message'):$('message');el.textContent=text;el.classList.toggle('success',good);}
 async function api(path,method='GET',body){
-  const r=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  const r=await fetch('/api/'+path,{method,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
   let j;try{j=await r.json();}catch{throw Error('Server unavailable. Please try again.');}
-  if(!r.ok)throw Error(j.error||'Request failed');
+  if(!r.ok){const err=new Error(j.error||'Request failed');err.status=r.status;if(r.status===401&&!path.startsWith('auth/')&&!$('dashboard').hidden)showSignIn('Your session expired. Please sign in again.');throw err;}
   return j;
 }
 function bind(id,fn){$(id).addEventListener('submit',async e=>{e.preventDefault();message();const form=e.currentTarget,button=form.querySelector('button[type="submit"],button:not([type])');if(button)button.disabled=true;try{await fn(formData(form),form);}catch(err){message(err.message);}finally{if(button)button.disabled=false;updateEntryAvailability();}});}
@@ -69,8 +69,34 @@ function authMode(register){$('login').hidden=register;$('register').hidden=!reg
 $('show-login').onclick=()=>authMode(false);
 $('show-register').onclick=()=>authMode(true);
 bind('register',async(d,f)=>{await api('auth/register','POST',d);f.reset();authMode(false);$('login').elements.email.value=d.email;message('Account created. Sign in to get started.',true);});
-bind('login',async(d)=>{const r=await api('auth/login','POST',d);token=r.token;$('auth').hidden=true;$('dashboard').hidden=false;renderView();const name=r.user?.name||'Account';$('user-name').textContent=name;$('initials').textContent=name.split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase();$('today-label').textContent=new Date().toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric',year:'numeric'});$('entry').elements.date.value=localDate(new Date());await refresh();const settings=await api('settings');const sf=$('report-settings').elements;sf.folder.value=settings.folder||'';sf.email.value=settings.email||'';sf.weekly.checked=settings.weekly??true;sf.monthly.checked=settings.monthly??true;sf.drive.checked=settings.drive??true;populateTimezones(sf.timezone,settings.timezone);for(const k of ['emailDays','driveDays','emailTime','driveTime'])if(settings[k]!=null)sf[k].value=settings[k];await refreshDelivery();});
-$('logout').onclick=async()=>{try{await api('logout','POST');}finally{location.reload();}};
+function showSignIn(notice=''){
+  $('dashboard').hidden=true;$('session-check').hidden=true;$('auth').hidden=false;
+  projects=[];entries=[];editing=null;weekOffset=0;activeView='';
+  for(const id of ['logs','project-list','manager-list','team-list','delivery-history','chart'])$(id).replaceChildren();
+  for(const id of ['entry','project','report-settings','manager-form','export-form'])$(id).reset();
+  $('delivery-from').value='';$('delivery-to').value='';$('user-name').textContent='Account';$('initials').textContent='T';
+  $('login').elements.password.value='';document.title='Timestamp — Timesheets';authMode(false);if(notice)message(notice);
+}
+async function openWorkspace(user){
+  const name=user?.name||'Account';$('user-name').textContent=name;$('initials').textContent=name.split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase();
+  $('today-label').textContent=new Date().toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric',year:'numeric'});
+  resetEntry();$('report-settings').reset();await refresh();const settings=await api('settings');const sf=$('report-settings').elements;
+  sf.folder.value=settings.folder||'';sf.email.value=settings.email||'';sf.weekly.checked=settings.weekly??true;sf.monthly.checked=settings.monthly??true;sf.drive.checked=settings.drive??true;
+  populateTimezones(sf.timezone,settings.timezone);for(const k of ['emailDays','driveDays','emailTime','driveTime'])if(settings[k]!=null)sf[k].value=settings[k];
+  await refreshDelivery();$('auth').hidden=true;$('session-check').hidden=true;$('dashboard').hidden=false;renderView();
+}
+let restoring=false;
+async function restoreSession(){
+  if(restoring)return;restoring=true;
+  $('auth').hidden=true;$('dashboard').hidden=true;$('session-check').hidden=false;$('session-retry').hidden=true;
+  $('session-heading').textContent='Opening Timestamp';$('session-status').textContent='Checking your session…';
+  try{const {user}=await api('me');await openWorkspace(user);}
+  catch(err){if(err.status===401)showSignIn();else{$('session-heading').textContent='Unable to connect';$('session-status').textContent='Your session has not been cleared. Try again to reconnect.';$('session-retry').hidden=false;}}
+  finally{restoring=false;}
+}
+$('session-retry').onclick=restoreSession;
+bind('login',async(d)=>{await api('auth/login','POST',d);$('login').elements.password.value='';await restoreSession();});
+$('logout').onclick=async()=>{const button=$('logout');button.disabled=true;try{await api('logout','POST',{});showSignIn('Signed out successfully.');}catch(err){if(err.status===401)showSignIn();else message('Sign-out could not be confirmed. Please try again.');}finally{button.disabled=false;}};
 function updateEntryAvailability(){ $('save-entry').disabled=!projects.length; $('entry-hint').hidden=!!projects.length; }
 function resetEntry(){editing=null;$('entry').reset();$('entry').elements.date.value=localDate(new Date());$('entry-title').textContent='Log time';$('save-entry').textContent='Save time entry';$('cancel-edit').hidden=true;}
 $('cancel-edit').onclick=resetEntry;
@@ -129,3 +155,5 @@ bind('export-form',async(d,f)=>{if(d.from&&d.to&&d.from>d.to)throw Error('Invali
 async function refreshTeam(){const [shares,team]=await Promise.all([api('managers'),api('team')]);$('manager-list').replaceChildren();$('team-list').replaceChildren();if(!shares.length)$('manager-list').append(node('p','No managers have access yet.','muted'));if(!team.length)$('team-list').append(node('p','No shared timesheets yet.','muted'));for(const m of shares){const row=node('div',undefined,'project-item');const b=node('button','Revoke','secondary');b.onclick=async()=>{try{await api('managers/'+m._id,'DELETE');await refreshTeam()}catch(e){message(e.message)}};row.append(node('span',m.email),b);$('manager-list').append(row)}for(const person of team){const group=node('div');group.append(node('h3',person.name));for(const e of person.entries){const row=node('div',undefined,'project-item');row.append(node('span',[e.date,e.client,e.projectName,e.task].filter(Boolean).join(' / ')),node('strong',formatHours(e.minutes)));group.append(row)}$('team-list').append(group)}}
 bind('manager-form',async(d,f)=>{await api('managers','POST',d);f.reset();await refreshTeam();message('Manager access granted.',true)});
 
+
+restoreSession();

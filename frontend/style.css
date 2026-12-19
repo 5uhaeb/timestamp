@@ -38,3 +38,6 @@
   .focused-panel{max-width:none}
 }
 @media(max-width:360px){.sidebar nav .nav-item{font-size:10px}.sidebar nav .more-nav{font-size:10px}}
+.session-check{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px;background:var(--bg)}
+.session-card{display:grid;justify-items:center;text-align:center;gap:14px;max-width:360px;width:100%;background:white;border:1px solid var(--line);border-radius:var(--radius);padding:32px;box-shadow:var(--shadow)}
+.session-card .brand-mark{width:42px;height:42px;font-size:25px}
