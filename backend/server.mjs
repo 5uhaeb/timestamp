@@ -1,3 +1,4 @@
+import {notifierReady,sendReport,sharedCsv} from './notifier.mjs';
 import express from 'express';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
@@ -34,5 +35,7 @@ app.get('/api/managers',async(req,res)=>res.json(await db.collection('shares').f
 app.post('/api/managers',async(req,res)=>{const email=req.body.email;if(!emailValid(email))return fail(res);const manager=await db.collection('users').findOne({email:email.toLowerCase()});if(!manager||manager._id.equals(req.uid))return fail(res,'Manager must have a separate account');await db.collection('shares').updateOne({owner:req.uid,manager:manager._id},{$set:{email:manager.email}}, {upsert:true});res.json({ok:true})});
 app.delete('/api/managers/:id',async(req,res)=>{const id=oid(req.params.id);if(!id)return fail(res);await db.collection('shares').deleteOne({_id:id,owner:req.uid});res.json({ok:true})});
 app.get('/api/team',async(req,res)=>{const shares=await db.collection('shares').find({manager:req.uid}).toArray();const result=[];for(const share of shares){const user=await db.collection('users').findOne({_id:share.owner},{projection:{name:1}});const entries=await db.collection('entries').find({owner:share.owner},{projection:{_id:0,date:1,client:1,projectName:1,task:1,minutes:1}}).sort({date:-1}).toArray();result.push({name:user?.name||'Employee',entries})}res.json(result)});
+app.get('/api/notifier/status',async(req,res)=>res.json({configured:notifierReady()}));
+app.post('/api/reports/email',rateLimit({windowMs:3600000,limit:5,keyGenerator:req=>String(req.uid)}),async(req,res)=>{if(!notifierReady())return fail(res,'Email provider not configured',503);const u=await db.collection('users').findOne({_id:req.uid});const recipient=u.reporting?.email;if(!emailValid(recipient))return fail(res,'Save a reporting email first');const {from,to}=req.body;if(!validDate(from)||!validDate(to)||from>to)return fail(res,'Choose a valid date range');const rows=await db.collection('entries').find({owner:req.uid,date:{$gte:from,$lte:to}},{projection:{date:1,client:1,projectName:1,task:1,minutes:1}}).sort({date:1}).limit(10001).toArray();if(rows.length>10000)return fail(res,'Report too large');const messageId=await sendReport({recipient,subject:'Timestamp timesheet '+from+' to '+to,csv:sharedCsv(rows)});res.json({accepted:true,messageId})});
 app.use((err,req,res,next)=>{console.error(err.name);res.status(500).json({error:'Internal error'})});
 app.listen(process.env.PORT||3000,'0.0.0.0');
