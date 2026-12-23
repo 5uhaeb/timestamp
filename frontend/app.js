@@ -1,4 +1,4 @@
-let projects = [], entries = [], editing = null, weekOffset = 0;
+let projects = [], entries = [], editing = null, weekOffset = 0, account = null, team = [], teamVisible = [], periodOffset = 0, teamEditing = null;
 const $ = id => document.getElementById(id);
 const formData = form => Object.fromEntries(new FormData(form));
 const localDate = d => [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
@@ -10,9 +10,11 @@ const formatHours = n => Math.floor(n/60)+'h '+String(n%60).padStart(2,'0')+'m';
 const formatMoney = n => new Intl.NumberFormat(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}).format(n);
 const earned = e => e.minutes * e.rateCents / 6000;
 const node = (tag,content,cls) => { const n=document.createElement(tag); if(content!==undefined)n.textContent=content;if(cls)n.className=cls;return n; };
+let toastTimer;
+function toast(text,good=false){const el=$('toast');el.textContent=text;el.className=good?'success':'error';el.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,4500);}
 function message(text='', good=false){const el=$('dashboard').hidden?$('auth-message'):$('message');el.textContent=text;el.classList.toggle('success',good);}
 async function api(path,method='GET',body){
-  const r=await fetch('/api/'+path,{method,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+  const r=await fetch('/api/'+path,{method,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},...(body!==undefined||method==='DELETE'?{body:JSON.stringify(body??{})}:{})});
   let j;try{j=await r.json();}catch{throw Error('Server unavailable. Please try again.');}
   if(!r.ok){const err=new Error(j.error||'Request failed');err.status=r.status;if(r.status===401&&!path.startsWith('auth/')&&!$('dashboard').hidden)showSignIn('Your session expired. Please sign in again.');throw err;}
   return j;
@@ -71,19 +73,21 @@ $('show-register').onclick=()=>authMode(true);
 bind('register',async(d,f)=>{await api('auth/register','POST',d);f.reset();authMode(false);$('login').elements.email.value=d.email;message('Account created. Sign in to get started.',true);});
 function showSignIn(notice=''){
   $('dashboard').hidden=true;$('session-check').hidden=true;$('auth').hidden=false;
-  projects=[];entries=[];editing=null;weekOffset=0;activeView='';
-  for(const id of ['logs','project-list','manager-list','team-list','delivery-history','chart'])$(id).replaceChildren();
+  teamRequest++;projects=[];entries=[];team=[];teamVisible=[];account=null;editing=null;teamEditing=null;weekOffset=0;periodOffset=0;activeView='';$('toast').hidden=true;$('invite-result').hidden=true;$('invite-result').textContent='';if($('team-edit-dialog').open)$('team-edit-dialog').close();
+  for(const id of ['chart','earnings-chart']){if($(id).chartInstance)$(id).chartInstance.destroy();$(id).chartInstance=null;$(id).replaceChildren();}
+  for(const id of ['logs','project-list','manager-list','team-list','delivery-history','comparison'])$(id).replaceChildren();
   for(const id of ['entry','project','report-settings','manager-form','export-form'])$(id).reset();
   $('delivery-from').value='';$('delivery-to').value='';$('user-name').textContent='Account';$('initials').textContent='T';
   $('login').elements.password.value='';document.title='Timestamp — Timesheets';authMode(false);if(notice)message(notice);
 }
 async function openWorkspace(user){
+  account=user;const manager=user.role==='manager';$('role-label').textContent=manager?'Manager workspace':'Employee workspace';$('manager-tools').hidden=!manager;$('employee-tools').hidden=manager;$('become-manager').hidden=manager;$('overview-scope-wrap').hidden=!manager;$('overview-scope').value='personal';$('team-heading').textContent=manager?'Team management':'Manager access';
   const name=user?.name||'Account';$('user-name').textContent=name;$('initials').textContent=name.split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase();
   $('today-label').textContent=new Date().toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric',year:'numeric'});
   resetEntry();$('report-settings').reset();await refresh();const settings=await api('settings');const sf=$('report-settings').elements;
   sf.folder.value=settings.folder||'';sf.email.value=settings.email||'';sf.weekly.checked=settings.weekly??true;sf.monthly.checked=settings.monthly??true;sf.drive.checked=settings.drive??true;
   populateTimezones(sf.timezone,settings.timezone);for(const k of ['emailDays','driveDays','emailTime','driveTime'])if(settings[k]!=null)sf[k].value=settings[k];
-  await refreshDelivery();$('auth').hidden=true;$('session-check').hidden=true;$('dashboard').hidden=false;renderView();
+  await refreshDelivery();$('auth').hidden=true;$('session-check').hidden=true;$('dashboard').hidden=false;if(!location.hash&&manager)navigate('team');else renderView();
 }
 let restoring=false;
 async function restoreSession(){
@@ -95,20 +99,74 @@ async function restoreSession(){
   finally{restoring=false;}
 }
 $('session-retry').onclick=restoreSession;
-bind('login',async(d)=>{await api('auth/login','POST',d);$('login').elements.password.value='';await restoreSession();});
+bind('login',async(d)=>{const {user}=await api('auth/login','POST',d);history.replaceState(null,'',user.role==='manager'?'#team':'#overview');$('login').elements.password.value='';await restoreSession();});
 $('logout').onclick=async()=>{const button=$('logout');button.disabled=true;try{await api('logout','POST',{});showSignIn('Signed out successfully.');}catch(err){if(err.status===401)showSignIn();else message('Sign-out could not be confirmed. Please try again.');}finally{button.disabled=false;}};
 function updateEntryAvailability(){ $('save-entry').disabled=!projects.length; $('entry-hint').hidden=!!projects.length; }
 function resetEntry(){editing=null;$('entry').reset();$('entry').elements.date.value=localDate(new Date());$('entry-title').textContent='Log time';$('save-entry').textContent='Save time entry';$('cancel-edit').hidden=true;}
 $('cancel-edit').onclick=resetEntry;
 bind('project',async(d,f)=>{await api('projects','POST',{...d,rate:Number(d.rate)});f.reset();await refresh();message('Project added.',true);});
-bind('entry',async(d)=>{const minutes=Math.round(Number(d.hours)*60);if(minutes<1||minutes>1440)throw Error('Enter between one minute and 24 hours.');const wasEditing=!!editing;await api('entries'+(editing?'/'+editing:''),editing?'PUT':'POST',{project:d.project,date:d.date,minutes,notes:d.notes,task:d.task||''});resetEntry();await refresh();message(wasEditing?'Time entry updated.':'Time entry saved.',true);});
+bind('entry',async(d)=>{const minutes=duration(d);if(minutes<1||minutes>1440)throw Error('Enter between one minute and 24 hours.');const wasEditing=!!editing;await api('entries'+(editing?'/'+editing:''),editing?'PUT':'POST',{project:d.project,date:d.date,minutes,notes:d.notes,task:d.task||'',startTime:d.startTime||'',endTime:d.endTime||''});resetEntry();await refresh();message(wasEditing?'Time entry updated.':'Time entry saved.',true);});
 function week(){const now=new Date();const start=addDays(new Date(now.getFullYear(),now.getMonth(),now.getDate()-now.getDay()),weekOffset*7);return {start,end:addDays(start,7)};}
 function inRange(e,start,end){return e.date>=localDate(start)&&e.date<localDate(end);}
-function renderSummary(){const {start,end}=week();const subset=entries.filter(e=>inRange(e,start,end));const minutes=subset.reduce((n,e)=>n+e.minutes,0);$('week-label').textContent=shortDate(start)+' – '+shortDate(addDays(end,-1));$('summary').textContent=formatHours(minutes);$('earnings').textContent=formatMoney(subset.reduce((n,e)=>n+earned(e),0));$('project-count').textContent=new Set(subset.map(e=>String(e.project))).size;$('chart-total').textContent=formatHours(minutes);const days=Array.from({length:7},(_,i)=>{const d=addDays(start,i);return {d,min:subset.filter(e=>e.date===localDate(d)).reduce((n,e)=>n+e.minutes,0)};});const max=Math.max(60,...days.map(x=>x.min));$('chart').replaceChildren();for(const {d,min} of days){const day=node('div',undefined,'day'+(localDate(d)===localDate(new Date())?' today':''));const value=node('span',min?Number((min/60).toFixed(1))+'h':'0h','day-value');const track=node('div',undefined,'bar-track');const fill=node('div',undefined,'bar-fill');fill.style.height=(min/max*100)+'%';track.append(fill);day.append(value,track,node('span',d.toLocaleDateString(undefined,{weekday:'short'}),'day-label'));day.setAttribute('aria-label',prettyDate(localDate(d))+': '+formatHours(min));$('chart').append(day);}}
-for(const [id,delta] of [['prev-week',-1],['next-week',1]])$(id).onclick=()=>{weekOffset+=delta;renderSummary();renderHistory();};
-$('current-week').onclick=()=>{weekOffset=0;renderSummary();renderHistory();};
-$('filter-period').onchange=renderHistory;$('filter-project').onchange=renderHistory;
-function renderHistory(){const {start,end}=week();const now=new Date(),monthStart=new Date(now.getFullYear(),now.getMonth(),1),monthEnd=new Date(now.getFullYear(),now.getMonth()+1,1);const period=$('filter-period').value,project=$('filter-project').value;const visible=entries.filter(e=>(project==='all'||e.project===project)&&(period==='all'||(period==='week'?inRange(e,start,end):inRange(e,monthStart,monthEnd))));$('history-count').textContent=visible.length+' '+(visible.length===1?'entry':'entries')+' · '+formatHours(visible.reduce((n,e)=>n+e.minutes,0));$('logs').replaceChildren();$('empty-history').hidden=!!visible.length;$('logs').closest('table').hidden=!visible.length;for(const e of visible){const row=$('logs').insertRow();const vals=[prettyDate(e.date),null,formatHours(e.minutes),formatMoney(earned(e)),e.notes||'—'];const labels=['Date','Client / project','Hours','Earnings','Notes','Actions'];vals.forEach((v,i)=>{const cell=row.insertCell();cell.dataset.label=labels[i];if(i===1){cell.append(node('strong',e.projectName+(e.task?' / '+e.task:'')),node('small',e.client));}else cell.textContent=v;});const action=row.insertCell();action.dataset.label=labels[5];const edit=node('button','Edit','table-action');edit.type='button';edit.onclick=()=>{editing=e._id;const f=$('entry').elements;$('entry-client').value=e.client;syncProjects();f.project.value=e.project;syncTasks();f.task.value=e.task||'';f.date.value=e.date;f.hours.value=e.minutes/60;f.notes.value=e.notes;$('entry-title').textContent='Edit time entry';$('save-entry').textContent='Update entry';$('cancel-edit').hidden=false;navigate('log-time');f.project.focus({preventScroll:true});};const del=node('button','Delete','table-action danger');del.type='button';del.onclick=async()=>{if(!confirm('Delete this time entry?'))return;try{await api('entries/'+e._id,'DELETE');if(editing===e._id)resetEntry();await refresh();message('Time entry deleted.',true);}catch(err){message(err.message);}};action.append(edit,del);}}
+function duration(d){
+  if(d.startTime||d.endTime){if(!d.startTime||!d.endTime)throw Error('Enter both start and end times.');const min=t=>Number(t.slice(0,2))*60+Number(t.slice(3));return (min(d.endTime)-min(d.startTime)+1440)%1440||1440;}
+  return Math.round(Number(d.hours)*60);
+}
+function syncDuration(form){const f=form.elements;const a=f.startTime.value,b=f.endTime.value;if(a&&b)f.hours.value=duration({startTime:a,endTime:b})/60;}
+for(const id of ['entry','team-edit-form'])for(const key of ['startTime','endTime'])$(id).elements[key].addEventListener('change',()=>syncDuration($(id)));
+function renderSummary(){
+  const period=$('dashboard-period').value,custom=period==='custom';
+  $('custom-range').hidden=!custom;for(const id of ['prev-week','next-week','current-week'])$(id).disabled=custom;
+  const range=dashboardRange(period,period==='weekly'?weekOffset:periodOffset,$('overview-from').value,$('overview-to').value);
+  if(range&&dateFrom(range.to).getFullYear()-dateFrom(range.from).getFullYear()>10){$('week-label').textContent='Choose a range of 10 years or less';return;}
+  if(!range){$('week-label').textContent='Choose dates';for(const id of ['summary','earnings','project-count','chart-total'])$(id).textContent='—';for(const id of ['chart','earnings-chart'])drawMetricChart($(id),[],'hours','Hours',String,false);$('comparison').hidden=true;return;}
+  $('week-label').textContent=shortDate(dateFrom(range.from))+' – '+shortDate(dateFrom(range.to));
+  $('chart-period-label').textContent=prettyDate(range.from)+' – '+prettyDate(range.to);
+  const scope=account?.role==='manager'?$('overview-scope').value:'personal';
+  const filtered=rows=>rows.filter(e=>e.date>=range.from&&e.date<=range.to);
+  const subset=filtered(scope==='personal'?entries:team.flatMap(p=>p.entries));
+  const minutes=subset.reduce((n,e)=>n+e.minutes,0),amount=subset.reduce((n,e)=>n+(Number.isFinite(e.rateCents)?earned(e):0),0);
+  $('summary').textContent=formatHours(minutes);$('earnings').textContent=formatMoney(amount);
+  $('earnings-label').textContent=scope==='personal'?'Private':'Authorized rates only';
+  $('project-count').textContent=new Set(subset.map(e=>String(e.project))).size;$('chart-total').textContent=formatHours(minutes);
+  const buckets=aggregateDays(subset,range);
+  drawMetricChart($('chart'),buckets,'hours','Hours',v=>Number(v.toFixed(2))+'h',subset.length>0);
+  drawMetricChart($('earnings-chart'),buckets,'amount','Earnings',v=>formatMoney(v),subset.some(e=>Number.isFinite(e.rateCents)));
+  const comp=$('comparison');comp.hidden=scope!=='compare';for(const c of comp.querySelectorAll('.metric-chart'))c.chartInstance?.destroy();comp.replaceChildren();if(scope==='compare'){
+    comp.append(node('h3','Employee comparison'));const list=team.map(p=>({name:p.name,scope:p.scope,rows:filtered(p.entries)}));
+    const comparison=list.map(p=>({label:p.name,hours:p.rows.reduce((n,e)=>n+e.minutes,0)/60,amount:p.rows.reduce((n,e)=>n+(Number.isFinite(e.rateCents)?earned(e):0),0)}));
+    const hourChart=node('div',undefined,'metric-chart'),moneyChart=node('div',undefined,'metric-chart');
+    comp.append(node('p','Hours by employee','muted'),hourChart,node('p','Earnings by employee (authorized only)','muted'),moneyChart);
+    drawMetricChart(hourChart,comparison,'hours','Hours',v=>Number(v.toFixed(2))+'h',list.length>0);
+    const authorized=comparison.filter((_,i)=>list[i].scope==='manage');drawMetricChart(moneyChart,authorized,'amount','Earnings',v=>formatMoney(v),authorized.length>0);
+  }
+}
+for(const [id,delta] of [['prev-week',-1],['next-week',1]])$(id).onclick=()=>{if($('dashboard-period').value==='weekly')weekOffset+=delta;else periodOffset+=delta;renderSummary();renderHistory();};
+$('current-week').onclick=()=>{weekOffset=0;periodOffset=0;renderSummary();renderHistory();};
+$('dashboard-period').onchange=()=>{periodOffset=0;renderSummary();};for(const id of ['overview-from','overview-to','overview-scope'])$(id).onchange=renderSummary;
+function historyRange(){
+  const period=$('filter-period').value,now=new Date(),w=week();
+  if(period==='week')return {from:localDate(w.start),to:localDate(addDays(w.end,-1))};
+  if(period==='month')return dashboardRange('monthly',0);
+  if(period==='custom')return {from:$('history-from').value,to:$('history-to').value};
+  return {from:'',to:''};
+}
+function historyRows(){const {from,to}=historyRange(),project=$('filter-project').value,status=$('history-status').value;return entries.filter(e=>(project==='all'||e.project===project)&&(!from||e.date>=from)&&(!to||e.date<=to)&&(status==='all'||(e.status||'pending')===status));}
+for(const id of ['filter-period','filter-project','history-status','history-from','history-to'])$(id).onchange=renderHistory;
+function renderHistory(){
+  $('history-custom').hidden=$('filter-period').value!=='custom';
+  const visible=historyRows();$('history-count').textContent=visible.length+' '+(visible.length===1?'entry':'entries')+' · '+formatHours(visible.reduce((n,e)=>n+e.minutes,0));
+  $('logs').replaceChildren();$('empty-history').hidden=!!visible.length;$('logs').closest('table').hidden=!visible.length;
+  for(const e of visible){const row=$('logs').insertRow();const vals=[prettyDate(e.date)+(e.startTime?' · '+e.startTime+'–'+e.endTime:''),null,formatHours(e.minutes),formatMoney(earned(e)),e.status||'pending',e.notes||'—'];const labels=['Date','Client / project','Hours','Earnings','Status','Notes','Actions'];
+    vals.forEach((v,i)=>{const cell=row.insertCell();cell.dataset.label=labels[i];if(i===1){cell.append(node('strong',e.projectName+(e.task?' / '+e.task:'')),node('small',e.client));}else if(i===4)cell.append(node('span',v,'status-pill '+v));else cell.textContent=v;});
+    const action=row.insertCell();action.dataset.label=labels[6];const edit=node('button','Edit','table-action');edit.type='button';edit.onclick=()=>{editing=e._id;const f=$('entry').elements;$('entry-client').value=e.client;syncProjects();f.project.value=e.project;syncTasks();f.task.value=e.task||'';f.date.value=e.date;f.hours.value=e.minutes/60;f.startTime.value=e.startTime||'';f.endTime.value=e.endTime||'';f.notes.value=e.notes;$('entry-title').textContent='Edit time entry';$('save-entry').textContent='Update entry';$('cancel-edit').hidden=false;navigate('log-time');f.project.focus({preventScroll:true});};const del=node('button','Delete','table-action danger');del.type='button';del.onclick=()=>deleteEntry(e,del,false);action.append(edit,del);}
+}
+async function deleteEntry(e,button,teamEntry){
+  if(!confirm('Delete this time entry permanently?'))return;button.disabled=true;
+  try{await api('entries/'+e._id,'DELETE',{});if(teamEntry){for(const p of [...team,...teamVisible])p.entries=p.entries.filter(x=>x._id!==e._id);renderTeamEntries();}else{entries=entries.filter(x=>x._id!==e._id);if(editing===e._id)resetEntry();renderHistory();}renderSummary();toast('Time entry deleted.',true);}
+  catch(err){toast(err.message);button.disabled=false;}
+}
+$('history-export').onclick=()=>{const f=$('export-form').elements,r=historyRange();f.from.value=r.from;f.to.value=r.to;f.status.value=$('history-status').value;f.client.value='';syncExport();f.project.value=$('filter-project').value==='all'?'':$('filter-project').value;syncExportTasks();f.task.value='';navigate('reports');};
 function renderProjects(){const list=$('project-list');list.replaceChildren();if(!projects.length){list.append(node('p','No projects yet. Add your first project above.','muted'));}for(const p of projects){const item=node('div',undefined,'project-item'),left=node('div');left.append(node('strong',p.name),node('small',p.client));item.append(left,node('span',formatMoney(p.rateCents/100)+' / hr','rate'));const b=node('button','Add task','secondary small');b.type='button';b.onclick=async()=>{const name=prompt('Task name');if(!name?.trim())return;try{await api('projects/'+p._id+'/tasks','POST',{name});await refresh();message('Task added.',true)}catch(e){message(e.message)}};item.append(b);list.append(item);}}
 function renderOptions(){const sel=$('entry').elements.project,filter=$('filter-project');const old=sel.value,oldFilter=filter.value;sel.replaceChildren(new Option('Choose a project',''));filter.replaceChildren(new Option('All projects','all'));for(const p of projects){sel.add(new Option(p.client+' / '+p.name,p._id));filter.add(new Option(p.name,p._id));}if(projects.some(p=>p._id===old))sel.value=old;else if(projects.length===1)sel.value=projects[0]._id;if(projects.some(p=>p._id===oldFilter))filter.value=oldFilter;updateEntryAvailability();}
 async function refresh(){[projects,entries]=await Promise.all([api('projects'),api('entries')]);renderOptions();setupSelectors();renderSummary();renderHistory();renderProjects();await refreshTeam();}
@@ -124,6 +182,7 @@ function renderView(requested=location.hash.slice(1),focus=false){
   $('more-nav').classList.toggle('active',extraViews.has(view));setMore(false);
   $('page-title').textContent=views[view];$('page-crumb').textContent=views[view];document.title=views[view]+' | Timestamp';
   document.querySelector('.top-action').hidden=view==='log-time';
+  if(view==='overview')requestAnimationFrame(()=>{for(const id of ['chart','earnings-chart'])$(id).chartInstance?.resize();});
   if(changed){message();window.scrollTo({top:0,behavior:'instant'});if(focus)$('page-title').focus({preventScroll:true});}
 }
 function navigate(view){if(location.hash!=='#'+view)location.hash=view;renderView(view);}
@@ -149,11 +208,52 @@ bind('report-settings',async(d,f)=>{await api('settings','PUT',{folder:d.folder,
 async function refreshDelivery(){const [status,history]=await Promise.all([api('notifier/status'),api('reports/history')]);$('integration-status').textContent=!status.hasDestination?'Add your email or Drive folder to begin.':!status.approved?'Preferences saved. Awaiting administrator approval.':status.connected?'Automatic reporting active':status.configured?'Reporting ready; waiting for delivery service':'Reporting service setup is pending';$('delivery-history').replaceChildren();if(!history.length)$('delivery-history').append(node('p','No delivery history yet.','muted'));for(const j of history){const row=node('div',undefined,'project-item'),details=node('div');details.append(node('strong',j.kind+' · '+j.from+' – '+j.to),node('small',j.status+(j.error?' · '+j.error:'')));row.append(details);if(j.link){const a=node('a','Open sheet');a.href=j.link;a.target='_blank';a.rel='noopener';row.append(a);} if(j.status==='failed'&&j.attempts<3){const retry=node('button','Retry','secondary');retry.type='button';retry.onclick=async()=>{try{await api('reports/retry','POST',{id:j._id});await refreshDelivery()}catch(e){message(e.message)}};row.append(retry);} $('delivery-history').append(row);}}
 $('refresh-delivery').onclick=()=>refreshDelivery().catch(e=>message(e.message));
 for(const kind of ['email','drive'])$('send-'+kind).onclick=async()=>{try{const w=week(),from=$('delivery-from').value||localDate(w.start),to=$('delivery-to').value||localDate(addDays(w.end,-1));if(from>to)throw Error('Choose a valid date range.');await api('reports/'+kind,'POST',{from,to});message('Report queued for delivery.',true);await refreshDelivery();}catch(e){message(e.message)}};
-function csvCell(v){let s=String(v??'');if(/^[\s]*[=+@-]/.test(s)||/^[\t\r\n]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}
-bind('export-form',async(d,f)=>{if(d.from&&d.to&&d.from>d.to)throw Error('Invalid date range');const priv=f.elements.private.checked;const rows=[['Date','Client','Project','Task','Hours','Notes',...(priv?['Hourly rate','Earnings']:[])]];const selected=entries.filter(e=>(!d.from||e.date>=d.from)&&(!d.to||e.date<=d.to)&&(!d.client||e.client===d.client)&&(!d.project||e.project===d.project)&&(!d.task||e.task===d.task));for(const e of selected){rows.push([e.date,e.client,e.projectName,e.task||'',Number((e.minutes/60).toFixed(4)),e.notes,...(priv?[Number((e.rateCents/100).toFixed(2)),Number(earned(e).toFixed(2))]:[])]);}if(d.format!=='json')rows.push(['TOTAL HOURS','','','',Number((selected.reduce((n,e)=>n+e.minutes,0)/60).toFixed(4)),'',...(priv?['',Number(selected.reduce((n,e)=>n+earned(e),0).toFixed(2))]:[])]);exportTimesheet(rows,d.format);});
-
-async function refreshTeam(){const [shares,team]=await Promise.all([api('managers'),api('team')]);$('manager-list').replaceChildren();$('team-list').replaceChildren();if(!shares.length)$('manager-list').append(node('p','No managers have access yet.','muted'));if(!team.length)$('team-list').append(node('p','No shared timesheets yet.','muted'));for(const m of shares){const row=node('div',undefined,'project-item');const b=node('button','Revoke','secondary');b.onclick=async()=>{try{await api('managers/'+m._id,'DELETE');await refreshTeam()}catch(e){message(e.message)}};row.append(node('span',m.email),b);$('manager-list').append(row)}for(const person of team){const group=node('div');group.append(node('h3',person.name));for(const e of person.entries){const row=node('div',undefined,'project-item');row.append(node('span',[e.date,e.client,e.projectName,e.task].filter(Boolean).join(' / ')),node('strong',formatHours(e.minutes)));group.append(row)}$('team-list').append(group)}}
-bind('manager-form',async(d,f)=>{await api('managers','POST',d);f.reset();await refreshTeam();message('Manager access granted.',true)});
-
-
+function csvCell(v){if(typeof v==='number'&&Number.isFinite(v))return String(v);let s=String(v??'');if(/^[\s]*[=+@-]/.test(s)||/^[\t\r\n]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}
+function exportRows(items,format,financial=true,includeNotes=false){
+  const headers=['Employee','Date','Client','Project','Task','Start time','End time','Hours','Status',...(financial?['Rate','Amount']:[]),...(includeNotes?['Notes']:[])];
+  const rows=[headers];for(const e of items)rows.push([e.employee,e.date,e.client,e.projectName,e.task||'',e.startTime||'',e.endTime||'',Number((e.minutes/60).toFixed(4)),e.status||'pending',...(financial?[Number.isFinite(e.rateCents)?e.rateCents/100:'',Number.isFinite(e.rateCents)?Number(earned(e).toFixed(2)):'']:[]),...(includeNotes?[e.notes||'']:[])]);
+  if(format!=='json')rows.push(['TOTAL HOURS','','','','','','',Number((items.reduce((n,e)=>n+e.minutes,0)/60).toFixed(4)),'',...(financial?['',Number(items.reduce((n,e)=>n+(Number.isFinite(e.rateCents)?earned(e):0),0).toFixed(2))]:[]),...(includeNotes?['']:[])]);
+  exportTimesheet(rows,format);
+}
+bind('export-form',async(d,f)=>{
+  if(d.from&&d.to&&d.from>d.to)throw Error('Invalid date range');
+  const selected=entries.filter(e=>(!d.from||e.date>=d.from)&&(!d.to||e.date<=d.to)&&(!d.client||e.client===d.client)&&(!d.project||e.project===d.project)&&(!d.task||e.task===d.task)&&(d.status==='all'||(e.status||'pending')===d.status)).map(e=>({...e,employee:account.name}));
+  exportRows(selected,d.format,f.elements.private.checked,true);
+});
+let teamRequest=0;
+function teamFilters(){return {employee:$('team-employee').value,from:$('team-from').value,to:$('team-to').value,status:$('team-status').value};}
+async function refreshTeamEntries(){
+  if(account?.role!=='manager')return;
+  const request=++teamRequest,filters=teamFilters();$('team-export').disabled=true;$('team-list').replaceChildren(node('div',undefined,'loading-skeleton'));
+  try{if(filters.from&&filters.to&&filters.from>filters.to)throw Error('Choose a valid date range.');
+    const query=new URLSearchParams(Object.entries(filters).filter(([,v])=>v));
+    const result=await api('team?'+query);if(request!==teamRequest||!account)return;teamVisible=result;renderTeamEntries();$('team-export').disabled=false;
+  }catch(e){if(request===teamRequest){teamVisible=[];$('team-list').replaceChildren(node('p',e.message,'muted'));$('team-total').textContent='';$('team-earnings').textContent='';}}
+}
+function renderTeamEntries(){
+  const list=$('team-list');list.replaceChildren();
+  const items=teamVisible.flatMap(p=>p.entries);$('team-total').textContent=items.length+' entries · '+formatHours(items.reduce((n,e)=>n+e.minutes,0));$('team-earnings').textContent='Authorized earnings: '+formatMoney(items.reduce((n,e)=>n+(Number.isFinite(e.rateCents)?earned(e):0),0));
+  if(!items.length)list.append(node('p','No team entries match these filters.','muted'));
+  for(const p of teamVisible){if(!p.entries.length)continue;const group=node('div',undefined,'team-group');group.append(node('h3',p.name+' · '+(p.scope==='manage'?'Full access':'Hours only')));
+    for(const e of p.entries){const row=node('div',undefined,'team-entry'),info=node('div');info.append(node('strong',e.projectName+(e.task?' / '+e.task:'')),node('small',e.client+' · '+prettyDate(e.date)+(e.startTime?' · '+e.startTime+'–'+e.endTime:'')),node('small',formatHours(e.minutes)+(Number.isFinite(e.rateCents)?' · '+formatMoney(earned(e)):'')));row.append(info,node('span',e.status||'pending','status-pill '+(e.status||'pending')));
+      if(p.scope==='manage'){const actions=node('div',undefined,'team-actions');for(const [label,action] of [['Edit',()=>openTeamEdit(e,p)],['Approve',()=>reviewEntry(e,'approved')],['Reject',()=>reviewEntry(e,'rejected')],['Delete',b=>deleteEntry(e,b,true)]]){const btn=node('button',label,'table-action'+(label==='Delete'?' danger':''));btn.type='button';btn.onclick=()=>action(btn);if(label==='Approve'&&e.status==='approved'||label==='Reject'&&e.status==='rejected')btn.disabled=true;actions.append(btn);}row.append(actions);}group.append(row);}
+    list.append(group);
+  }
+}
+function openTeamEdit(e,p){teamEditing=e;const f=$('team-edit-form').elements;f.date.value=e.date;f.hours.value=e.minutes/60;f.startTime.value=e.startTime||'';f.endTime.value=e.endTime||'';$('team-edit-context').textContent=p.name+' · '+e.projectName;$('team-edit-error').textContent='';$('team-edit-dialog').showModal();}
+$('close-team-edit').onclick=()=>$('team-edit-dialog').close();
+$('team-edit-form').onsubmit=async ev=>{ev.preventDefault();const f=ev.currentTarget,b=f.querySelector('.primary');b.disabled=true;try{const d=formData(f);await api('entries/'+teamEditing._id,'PUT',{date:d.date,minutes:duration(d),startTime:d.startTime,endTime:d.endTime});$('team-edit-dialog').close();toast('Employee entry updated.',true);await refreshTeam();}catch(e){$('team-edit-error').textContent=e.message;toast(e.message);}finally{b.disabled=false;}};
+async function reviewEntry(e,status){try{await api('entries/'+e._id+'/status','PATCH',{status});toast('Timesheet '+status+'.',true);await refreshTeam();}catch(err){toast(err.message);}}
+for(const id of ['team-employee','team-from','team-to','team-status'])$(id).onchange=refreshTeamEntries;
+$('team-export').onclick=()=>{try{exportRows(teamVisible.flatMap(p=>p.entries.map(e=>({...e,employee:p.name}))),$('team-format').value,true,false);}catch(e){toast(e.message);}};
+async function refreshTeam(){
+  const shares=await api('managers');$('manager-list').replaceChildren();
+  if(!shares.length)$('manager-list').append(node('p','No managers have access yet.','muted'));
+  for(const m of shares){const row=node('div',undefined,'project-item'),info=node('div');info.append(node('strong',m.email),node('small',m.scope==='manage'?'Full management access':'Hours-only access'));const b=node('button','Revoke','secondary');b.onclick=async()=>{if(!confirm('Revoke this manager’s access?'))return;try{await api('managers/'+m._id,'DELETE',{});await refreshTeam();toast('Manager access revoked.',true);}catch(e){toast(e.message)}};row.append(info,b);$('manager-list').append(row);}
+  if(account?.role==='manager'){team=await api('team');options($('team-employee'),team.map(p=>[p.name,p.id]),'All employees');await refreshTeamEntries();renderSummary();}
+}
+bind('manager-form',async(d,f)=>{await api('managers','POST',d);f.reset();await refreshTeam();message('Hours-only access granted.',true);});
+bind('invite-form',async(d,f)=>{const {code}=await api('team/invite','POST',d);$('invite-result').hidden=false;$('invite-result').textContent='Share this one-time invite code with '+d.email+' (expires in 7 days): '+code;f.reset();});
+bind('join-form',async(d,f)=>{await api('team/join','POST',{code:d.code.trim(),consent:f.elements.consent.checked});f.reset();await refreshTeam();toast('Joined manager’s team.',true);});
+$('become-manager').onclick=async()=>{if(!confirm('Switch to a manager account? You can create employee invitations.'))return;try{await api('team/become-manager','POST',{});await restoreSession();navigate('team');}catch(e){toast(e.message);}};
 restoreSession();

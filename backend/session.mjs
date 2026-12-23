@@ -20,10 +20,11 @@ export function requireSession(db){
   // Browser cookie mutations must be JSON requests. This prevents cross-origin
   // form submissions; SameSite=Strict and browser fetch metadata add protection.
   if(cookie&&!['GET','HEAD','OPTIONS'].includes(req.method)){
-   if(['cross-site','same-site'].includes(req.get('Sec-Fetch-Site'))||!req.is('application/json'))return res.status(403).json({error:'Invalid request origin or content type'});
+   if(['cross-site','same-site'].includes(req.get('Sec-Fetch-Site'))||!/^application\/json(?:\s*;|\s*$)/i.test(req.get('Content-Type')||''))return res.status(403).json({error:'Invalid request origin or content type'});
   }
   const s=await db.collection('sessions').findOne({_id:digest(token),expires:{$gt:new Date()}});
   if(!s){if(cookie)clearSessionCookie(res);return res.status(401).json({error:'Session expired'});}
   req.uid=s.user;req.session=s._id;next();
  };
 }
+
