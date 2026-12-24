@@ -57,7 +57,7 @@ async function entryData(db,body,owner,previous){
     if(!timeValid(startTime)||!timeValid(endTime)||((toMinutes(endTime)-toMinutes(startTime)+1440)%1440||1440)!==minutes)return null;
   }
   const p=await db.collection('projects').findOne({_id:id,owner});
-  if(!p||(task&&!((p.tasks||[]).includes(task))))return null;
+  if(!p||(task&&!((p.tasks||[]).includes(task))&&!(previous&&same(previous.project,id)&&previous.task===task)))return null;
   return {task,owner,project:id,date,minutes,notes,startTime,endTime,client:p.client,projectName:p.name,rateCents:previous&&same(previous.project,id)?previous.rateCents:p.rateCents,status:previous?statusOf(previous):'pending',updated:new Date(),reviewedBy:null,reviewedAt:null};
 }
 async function readEntries(db,query){
