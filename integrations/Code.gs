@@ -39,7 +39,7 @@ function timestampRequest(path, body) {
 }
 function safeCell(v) { const s=String(v==null?'':v);return /^\s*[=+@-]|^[\t\r\n]/.test(s)?"'"+s:s; }
 function reportTotalMinutes(j){return j.rows.reduce((n,r)=>n+r.minutes,0);}
-function reportRows(j){return [['Date','Client','Project','Task','Hours'],...j.rows.map(r=>[r.date,safeCell(r.client),safeCell(r.projectName),safeCell(r.task),r.minutes/60]),['TOTAL HOURS','','','',reportTotalMinutes(j)/60]];}
+function reportRows(j){return [['Date','Project','Task','Hours'],...j.rows.map(r=>[r.date,safeCell(r.projectName),safeCell(r.task),r.minutes/60]),['TOTAL HOURS','','',reportTotalMinutes(j)/60]];}
 function timestampCsv(rows){return rows.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\r\n');}
 function pollTimestamp() {
   const lock=LockService.getScriptLock();if(!lock.tryLock(1000))return;
@@ -54,7 +54,7 @@ function pollTimestamp() {
           const folder=DriveApp.getFolderById(j.folder);
           const existing=folder.getFilesByName(title);
           if(existing.hasNext()){link=existing.next().getUrl();}
-          else {const sheet=SpreadsheetApp.create(title);const tab=sheet.getSheets()[0];tab.setName('Timesheet');tab.getRange(1,1,rows.length,5).setValues(rows);tab.setFrozenRows(1);tab.getRange(1,1,1,5).setFontWeight('bold');tab.autoResizeColumns(1,5);tab.getRange(2,5,rows.length-1,1).setNumberFormat('0.00');tab.getRange(rows.length,1,1,5).setFontWeight('bold').setBackground('#e8f4ef');DriveApp.getFileById(sheet.getId()).moveTo(folder);link=sheet.getUrl();}
+          else {const sheet=SpreadsheetApp.create(title);const tab=sheet.getSheets()[0];tab.setName('Timesheet');tab.getRange(1,1,rows.length,4).setValues(rows);tab.setFrozenRows(1);tab.getRange(1,1,1,4).setFontWeight('bold');tab.autoResizeColumns(1,4);tab.getRange(2,4,rows.length-1,1).setNumberFormat('0.00');tab.getRange(rows.length,1,1,4).setFontWeight('bold').setBackground('#e8f4ef');DriveApp.getFileById(sheet.getId()).moveTo(folder);link=sheet.getUrl();}
         }else{
           if(MailApp.getRemainingDailyQuota()<1)throw Error('Daily Gmail quota reached');
           const total=reportTotalMinutes(j);

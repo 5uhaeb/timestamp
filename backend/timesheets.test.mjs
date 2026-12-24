@@ -27,7 +27,7 @@ test('HTTP workflows: roles, ownership, consent, hours-only access, filtering, a
   await call('entries','POST',body,s,400);
   await call('entries/'+id,'DELETE',undefined,s,404);
   await call('entries/'+id,'DELETE',undefined,m,404);
-  await call('entries/'+id+'/status','PATCH',{status:'approved'},e,404);
+  await call('entries/'+id+'/status','PATCH',{status:'pending'},e);
   await call('team','GET',undefined,e,403);
   assert.deepEqual((await call('team','GET',undefined,m)).j,[]);
   await call('managers','POST',{email:'manager@test.example'},e);
@@ -41,14 +41,14 @@ test('HTTP workflows: roles, ownership, consent, hours-only access, filtering, a
   await call('team/join','POST',{code,consent:true},e,404);
   shared=(await call('team?status=pending&from=2026-12-20&to=2026-12-20','GET',undefined,m)).j[0];assert.equal(shared.scope,'manage');assert.equal(shared.entries[0].rateCents,5000);assert.equal(shared.entries[0].notes,undefined);
   assert.equal((await call('team?employee='+users.Stranger.j.user.id,'GET',undefined,m)).j.length,0);
-  await call('entries/'+id+'/status','PATCH',{status:'approved'},o,404);
-  await call('entries/'+id+'/status','PATCH',{status:'approved'},m);
-  assert.equal((await call('team?status=approved','GET',undefined,m)).j[0].entries.length,1);
+  await call('entries/'+id+'/status','PATCH',{status:'completed'},o,404);
+  await call('entries/'+id+'/status','PATCH',{status:'completed'},m);
+  assert.equal((await call('team?status=completed','GET',undefined,m)).j[0].entries.length,1);
   assert.equal((await call('team?status=pending','GET',undefined,m)).j[0].entries.length,0);
   await call('entries/'+id,'PUT',{date,minutes:180,startTime:'09:00',endTime:'12:00',notes:'injected'},m);
-  let current=(await call('entries','GET',undefined,e)).j[0];assert.equal(current.status,'pending');assert.equal(current.minutes,180);assert.equal(current.notes,'private note');assert.equal(current.rateCents,5000);
-  await call('entries/'+id+'/status','PATCH',{status:'rejected'},m);
-  assert.equal((await call('entries?status=rejected','GET',undefined,e)).j.length,1);
+  let current=(await call('entries','GET',undefined,e)).j[0];assert.equal(current.status,'completed');assert.equal(current.minutes,180);assert.equal(current.notes,'private note');assert.equal(current.rateCents,5000);
+  await call('entries/'+id+'/status','PATCH',{status:'in_progress'},m);
+  assert.equal((await call('entries?status=in_progress','GET',undefined,e)).j.length,1);
   const own=(await call('entries','POST',body,e,201)).j._id;
   await call('entries/'+own,'DELETE',undefined,e,403,{'Sec-Fetch-Site':'cross-site'});
   await call('entries/'+own,'DELETE',undefined,e); // reproduces bodyless DELETE
