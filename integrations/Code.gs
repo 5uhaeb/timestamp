@@ -54,7 +54,7 @@ function pollTimestamp() {
           const folder=DriveApp.getFolderById(j.folder);
           const existing=folder.getFilesByName(title);
           if(existing.hasNext()){link=existing.next().getUrl();}
-          else {const sheet=SpreadsheetApp.create(title);const tab=sheet.getSheets()[0];tab.setName('Timesheet');tab.getRange(1,1,rows.length,4).setValues(rows);tab.setFrozenRows(1);tab.getRange(1,1,1,4).setFontWeight('bold');tab.autoResizeColumns(1,5);tab.getRange(2,4,rows.length-1,1).setNumberFormat('0.00');tab.getRange(rows.length,1,1,4).setFontWeight('bold').setBackground('#e8f4ef');DriveApp.getFileById(sheet.getId()).moveTo(folder);link=sheet.getUrl();}
+          else {const sheet=SpreadsheetApp.create(title);const tab=sheet.getSheets()[0];tab.setName('Timesheet');tab.getRange(1,1,rows.length,4).setValues(rows);tab.setFrozenRows(1);tab.getRange(1,1,1,4).setFontWeight('bold');tab.autoResizeColumns(1,4);tab.getRange(2,4,rows.length-1,1).setNumberFormat('0.00');tab.getRange(rows.length,1,1,4).setFontWeight('bold').setBackground('#e8f4ef');DriveApp.getFileById(sheet.getId()).moveTo(folder);link=sheet.getUrl();}
         }else{
           if(MailApp.getRemainingDailyQuota()<1)throw Error('Daily Gmail quota reached');
           const total=reportTotalMinutes(j);
