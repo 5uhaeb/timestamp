@@ -8,11 +8,11 @@ export const safeUser=u=>({id:String(u._id),email:u.email,name:u.name,role:roleO
 export const fail=(res,msg='Invalid input',status=400)=>res.status(status).json({error:msg});
 export const oid=s=>typeof s==='string'&&/^[a-f0-9]{24}$/i.test(s)?new ObjectId(s):null;
 export const validDate=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&!isNaN(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
-const statuses=['pending','approved','rejected'];
+const statuses=['pending','in_progress','completed'];
 const timeValid=t=>typeof t==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(t);
 const toMinutes=t=>Number(t.slice(0,2))*60+Number(t.slice(3));
 const same=(a,b)=>String(a)===String(b);
-const statusOf=e=>statuses.includes(e.status)?e.status:'pending';
+const statusOf=e=>e.status==='approved'?'completed':statuses.includes(e.status)?e.status:'pending';
 
 export async function prepareTimesheets(db){
   await db.collection('entries').createIndex({owner:1,date:-1});
@@ -42,7 +42,7 @@ export function filterQuery(input={}){
   if((from!==undefined&&from!==''&&!validDate(from))||(to!==undefined&&to!==''&&!validDate(to))||(from&&to&&from>to)||(status!==undefined&&status!==''&&status!=='all'&&!statuses.includes(status)))return null;
   const query={};
   if(from||to)query.date={...(from?{$gte:from}:{}),...(to?{$lte:to}:{})};
-  if(status&&status!=='all')query.status=status==='pending'?{$in:['pending',null]}:status;
+  if(status&&status!=='all')query.status=status==='pending'?{$in:['pending','rejected',null]}:status==='completed'?{$in:['completed','approved']}:status;
   return query;
 }
 function entryView(e,financial=true,includeNotes=true){
@@ -58,7 +58,7 @@ async function entryData(db,body,owner,previous){
   }
   const p=await db.collection('projects').findOne({_id:id,owner});
   if(!p||(task&&!((p.tasks||[]).includes(task))))return null;
-  return {task,owner,project:id,date,minutes,notes,startTime,endTime,client:p.client,projectName:p.name,rateCents:previous&&same(previous.project,id)?previous.rateCents:p.rateCents,status:'pending',updated:new Date(),reviewedBy:null,reviewedAt:null};
+  return {task,owner,project:id,date,minutes,notes,startTime,endTime,client:p.client,projectName:p.name,rateCents:previous&&same(previous.project,id)?previous.rateCents:p.rateCents,status:previous?statusOf(previous):'pending',updated:new Date(),reviewedBy:null,reviewedAt:null};
 }
 async function readEntries(db,query){
   const entries=await db.collection('entries').find(query).sort({date:-1,_id:-1}).limit(10001).toArray();
@@ -95,8 +95,8 @@ export function initTimesheets(app,db){
   });
   app.patch('/api/entries/:id/status',async(req,res)=>{
     const id=oid(req.params.id),status=req.body?.status;
-    if(!id||!['approved','rejected'].includes(status))return fail(res);
-    const result=await db.collection('entries').updateOne(await entryQuery(db,req,id,true),{$set:{status,reviewedBy:req.uid,reviewedAt:new Date(),updated:new Date()}});
+    if(!id||!statuses.includes(status))return fail(res);
+    const result=await db.collection('entries').updateOne(await entryQuery(db,req,id),{$set:{status,reviewedBy:req.uid,reviewedAt:new Date(),updated:new Date()}});
     if(!result.matchedCount)return fail(res,'Entry not found or access denied',404);
     res.json({ok:true,status});
   });
@@ -140,11 +140,11 @@ export function initTimesheets(app,db){
     const employee=req.query.employee;
     if(employee&&(!oid(employee)))return fail(res);
     const shares=await db.collection('shares').find({manager:req.uid,...(employee?{owner:oid(employee)}:{})}).toArray();
-    const members=await db.collection('users').find({_id:{$in:shares.map(s=>s.owner)}},{projection:{name:1,role:1}}).toArray();
+    const members=await db.collection('users').find({_id:{$in:shares.map(s=>s.owner)}},{projection:{name:1,email:1,role:1}}).toArray();
     const allEntries=await readEntries(db,{owner:{$in:members.map(m=>m._id)},...filter});
     const result=members.map(m=>{
       const manage=roleOf(m)==='employee'&&shares.some(s=>same(s.owner,m._id)&&s.scope==='manage');
-      return {id:String(m._id),name:m.name,scope:manage?'manage':'hours',entries:allEntries.filter(e=>same(e.owner,m._id)).map(e=>entryView(e,manage,false))};
+      return {id:String(m._id),name:m.name,email:m.email,scope:manage?'manage':'hours',entries:allEntries.filter(e=>same(e.owner,m._id)).map(e=>entryView(e,manage,false))};
     });
     res.json(result);
   });
