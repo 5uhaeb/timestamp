@@ -87,6 +87,7 @@ export function initReporting(app,db,phase){
       const approved=await users.find({'reportingApproval.key':{$type:'string'}},{projection:{reporting:1,reportingApproval:1}}).toArray();
       const eligible=approved.filter(isApproved),byOwner=new Map(eligible.map(u=>[String(u._id),u]));
       for(const u of eligible)for(const job of dueReports(u.reporting||{},now))await enqueue(u,job);
+      await jobs.updateMany({kind:'drive',status:'processing',leaseUntil:{$lt:now},attempts:{$lt:3}},{$set:{status:'queued',error:'Retrying interrupted Drive delivery'},$unset:{leaseUntil:'',claimId:''}});
       await jobs.updateMany({status:'processing',leaseUntil:{$lt:now}},{$set:{status:'review',error:'Delivery outcome unknown; review before retrying'}});
       if(!eligible.length)return res.json({job:null});
       // Drop obsolete jobs rather than releasing stale destinations to the worker.
