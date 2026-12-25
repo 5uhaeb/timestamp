@@ -93,6 +93,15 @@ export function initTimesheets(app,db){
     if(!result.deletedCount)return fail(res,'Entry not found or access denied',404);
     res.json({ok:true});
   });
+  app.patch('/api/entries/bulk/status',async(req,res)=>{
+    const {ids,status}=req.body||{};
+    if(!Array.isArray(ids)||!ids.length||ids.length>500||!ids.every(x=>oid(x))||!statuses.includes(status))return fail(res,'Select 1–500 entries and a valid status');
+    const unique=[...new Set(ids)].map(oid),owners=[req.uid,...await manageableOwners(db,req)],query={_id:{$in:unique},owner:{$in:owners}};
+    const found=await db.collection('entries').find(query).toArray();
+    if(found.length!==unique.length)return fail(res,'One or more entries are unavailable or not authorized',404);
+    const result=await db.collection('entries').updateMany(query,{$set:{status,reviewedBy:req.uid,reviewedAt:new Date(),updated:new Date()}});
+    res.json({ok:result.matchedCount===unique.length,updated:result.matchedCount});
+  });
   app.patch('/api/entries/:id/status',async(req,res)=>{
     const id=oid(req.params.id),status=req.body?.status;
     if(!id||!statuses.includes(status))return fail(res);
